@@ -9,8 +9,16 @@ The updater is separate from the GPL Classic server it verifies.
 `Updater validation` and `Conventional PR title` are the stable merge checks.
 The validation aggregate requires Python 3.11/3.14 tests, packaging, public
 Classic provenance positive/negative smoke through the isolated container, and
-a disposable local-Git test of the pinned semantic-release engine contract.
+a disposable local-Git test of the pinned semantic-release engine contract,
+including release-note rendering with the configured plugins.
 The npm dependencies only run release tooling; they are not updater dependencies.
+
+The release scripts run semantic-release's engine, `@semantic-release/core`,
+through `semantic.mjs` with only the plugins in `.releaserc.json`. The
+`semantic-release` wrapper package is not installed: it would add the npm CLI
+for its unused default npm plugin, along with the dependencies bundled in npm,
+which `overrides` cannot patch. The plugins still declare `semantic-release` as
+a peer, so `.npmrc` sets `legacy-peer-deps` to keep npm from installing it.
 
 `release.yml` runs on protected `main` or an explicitly requested dispatch from
 `main`. It requires the latest successful GitHub Actions `Updater validation`
