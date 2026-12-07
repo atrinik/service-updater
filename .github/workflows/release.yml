@@ -18,8 +18,9 @@ jobs:
     if: github.repository == 'atrinik/service-updater' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     # Up to 90 minutes waiting for Updater validation, whose smoke may wait out
-    # a rate-limit reset, then this job's own smoke may wait out another one
-    # (65 minutes, RATE_LIMIT_BUDGET in scripts/smoke_public.py).
+    # a rate-limit reset, then this job's own anonymous reads may wait out
+    # another one before the push (65 minutes, RATE_LIMIT_BUDGET in
+    # scripts/smoke_public.py). Nothing after the push waits for a rate limit.
     timeout-minutes: 180
     permissions:
       checks: read
@@ -74,6 +75,15 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      # The smoke's public reads may wait out a rate-limit reset, so make them
+      # before anything is published. A wait cannot strand a pushed image, and
+      # the next step still refuses to publish if main advanced meanwhile.
+      - name: Read the public Classic fixtures anonymously before publishing
+        if: steps.plan.outputs.version != ''
+        env:
+          GH_TOKEN: ''
+          GITHUB_TOKEN: ''
+        run: python3 scripts/smoke_public.py --save-evidence "${RUNNER_TEMP}/public-smoke-evidence.json"
       - name: Reuse an existing exact version image
         id: registry
         if: steps.plan.outputs.version != ''
@@ -121,7 +131,9 @@ jobs:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest || steps.registry.outputs.digest }}
           GH_TOKEN: ''
           GITHUB_TOKEN: ''
-        run: python3 scripts/smoke_public.py "ghcr.io/atrinik/service-updater@${IMAGE_DIGEST}"
+        run: |
+          python3 scripts/smoke_public.py "ghcr.io/atrinik/service-updater@${IMAGE_DIGEST}" \
+            --evidence "${RUNNER_TEMP}/public-smoke-evidence.json"
       - name: Attest the exact source archive
         if: steps.plan.outputs.version != ''
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
