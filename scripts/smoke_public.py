@@ -38,6 +38,10 @@ class RateLimited(RuntimeError):
     pass
 
 
+class UnexpectedRead(RuntimeError):
+    """A network read during verification. Never counted as an expected rejection."""
+
+
 def header_seconds(headers, name):
     value = (headers.get(name) or '').strip()
     return int(value) if re.fullmatch(r'[0-9]{1,12}', value) else None
@@ -121,24 +125,47 @@ def fetch_evidence(d):
             'attestations': bundles}
 
 
-def verify_evidence(d, evidence):
-    """Verify fetched evidence with the verifier image; makes no network read."""
-    def no_network(url, *args, **kwargs):
-        raise d.Rejected('the verification step makes no network reads: ' + url)
-    d.core.public_bytes = no_network
+def decoded(d, value, what):
+    d.need(isinstance(value, str), 'invalid evidence ' + what)
+    try:
+        return base64.b64decode(value, validate=True)
+    except ValueError:
+        raise d.Rejected('invalid evidence ' + what) from None
+
+
+def check_evidence(d, evidence):
+    """Check the saved responses without the verifier; return the index bytes and digests."""
     d.need(type(evidence) is dict and set(evidence) == EVIDENCE_FIELDS, 'invalid smoke evidence')
     tag, source = evidence['release'], evidence['source']
     d.need(isinstance(tag, str) and tag.startswith('v'), 'invalid evidence release')
     d.version(tag)
     d.need(isinstance(source, str) and re.fullmatch('[0-9a-f]{40}', source), 'invalid evidence source')
-    d.need(isinstance(evidence['index'], str) and isinstance(evidence['child'], str), 'invalid evidence manifests')
-    raw = base64.b64decode(evidence['index'], validate=True)
-    child_raw = base64.b64decode(evidence['child'], validate=True)
-    digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
+    raw, child_raw = decoded(d, evidence['index'], 'index'), decoded(d, evidence['child'], 'child')
     child_digest = d.amd64_child(raw)
     d.need(child_digest == 'sha256:' + hashlib.sha256(child_raw).hexdigest(), 'evidence child digest mismatch')
-    config_digest = json.loads(child_raw).get('config', {}).get('digest')
+    try:
+        child = json.loads(child_raw)
+    except ValueError:
+        child = None
+    config = child.get('config') if type(child) is dict else None
+    config_digest = config.get('digest') if type(config) is dict else None
     d.need(isinstance(config_digest, str) and re.fullmatch('sha256:' + d.HEX, config_digest), 'invalid child config digest')
+    bundles = evidence['attestations']
+    entries = bundles.get('attestations') if type(bundles) is dict else None
+    d.need(isinstance(entries, list) and 0 < len(entries) <= 30
+           and all(isinstance(entry, dict) and isinstance(entry.get('bundle'), dict) for entry in entries),
+           'public attestation unavailable')
+    return raw, child_digest, config_digest
+
+
+def verify_evidence(d, evidence):
+    """Verify fetched evidence with the verifier image; makes no network read."""
+    def no_network(url, *args, **kwargs):
+        raise UnexpectedRead('the verification step makes no network reads: ' + url)
+    d.core.public_bytes = no_network
+    raw, child_digest, config_digest = check_evidence(d, evidence)
+    tag, source = evidence['release'], evidence['source']
+    digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
     with patch.object(d, 'api', return_value=evidence['attestations']):
         d.verify_index(raw, source)
         for name, artifact, revision, workflow in (
@@ -184,8 +211,13 @@ def main():
     if args.save_evidence is not None:
         if args.image is not None or args.local_image:
             parser.error('--save-evidence makes the public reads only and takes no image')
-        evidence = fetch_evidence(d)
-        args.save_evidence.write_text(json.dumps(evidence), encoding='utf-8')
+        # Open the file first so a bad path fails before a long rate-limit wait,
+        # and check what the reads returned so a defective fixture fails here,
+        # before the release job publishes anything.
+        with args.save_evidence.open('w', encoding='utf-8') as output:
+            evidence = fetch_evidence(d)
+            check_evidence(d, evidence)
+            json.dump(evidence, output)
         print(json.dumps({'release': evidence['release'], 'source': evidence['source'], 'evidence': 'saved'}))
         return
     if args.image is None:

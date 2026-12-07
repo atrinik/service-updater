@@ -224,6 +224,16 @@ class WorkflowTimeouts(unittest.TestCase):
                 for _, step in verifies:
                     self.assertRegex(step, r'(?m) --evidence ' + re.escape(EVIDENCE_FILE) + '$')
 
+    def test_release_reads_only_for_a_release_and_without_credentials(self):
+        # Without the condition every push to main would make the anonymous reads
+        # and could wait out a reset even when there is nothing to release.
+        release = self.read('release.yml')
+        for offset, _ in self.smoke_steps(release):
+            step = release[release.rfind('\n      - ', 0, offset):offset]
+            with self.subTest(step=step):
+                self.assertIn("\n        if: steps.plan.outputs.version != ''\n", step)
+                self.assertIn("\n          GH_TOKEN: ''\n          GITHUB_TOKEN: ''\n", step)
+
     def test_release_reads_before_it_publishes(self):
         # A rate-limit wait after the push could strand the pushed image if main
         # advanced meanwhile, so the reads come first, then the state check that
@@ -255,8 +265,10 @@ class WorkflowTimeouts(unittest.TestCase):
 
 class SmokeWiring(unittest.TestCase):
     def test_smoke_reads_fail_as_rate_limited_not_bare_403(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
         for argv in (['smoke_public.py', LOCAL_IMAGE, '--local-image'],
-                     ['smoke_public.py', '--save-evidence', '/nonexistent/evidence.json']):
+                     ['smoke_public.py', '--save-evidence', directory.name + '/evidence.json']):
             with self.subTest(argv=argv):
                 fetch = Fetch(exhausted(4102444800))
                 with patch.object(core, 'public_bytes', fetch), patch.object(sys, 'argv', argv), \
@@ -279,6 +291,12 @@ CHILD_DIGEST = 'sha256:' + hashlib.sha256(CHILD).hexdigest()
 INDEX = json.dumps({'schemaVersion': 2, 'manifests': [
     {'digest': CHILD_DIGEST, 'platform': {'os': 'linux', 'architecture': 'amd64'}}]}).encode()
 INDEX_DIGEST = 'sha256:' + hashlib.sha256(INDEX).hexdigest()
+
+
+def index_for(child):
+    return json.dumps({'schemaVersion': 2, 'manifests': [{
+        'digest': 'sha256:' + hashlib.sha256(child).hexdigest(),
+        'platform': {'os': 'linux', 'architecture': 'amd64'}}]}).encode()
 BUNDLE = {'mediaType': 'application/vnd.dev.sigstore.bundle.v0.3+json', 'fixture': True}
 REGISTRY = 'https://ghcr.io/v2/atrinik/classic-server/manifests/'
 PUBLIC = {
@@ -293,12 +311,14 @@ PUBLIC = {
     'https://api.github.com/repos/atrinik/classic/attestations/' + INDEX_DIGEST + '?per_page=30':
         json.dumps({'attestations': [{'bundle': BUNDLE}]}).encode(),
 }
+PUBLIC_ATTESTATIONS = 'https://api.github.com/repos/atrinik/classic/attestations/' + INDEX_DIGEST + '?per_page=30'
 
 
 class PublicNetwork:
     """Serve the fixture responses, optionally after rate-limit responses."""
-    def __init__(self, *limited):
+    def __init__(self, *limited, **replaced):
         self.limited = list(limited)
+        self.responses = {**PUBLIC, **replaced.get('responses', {})}
         self.urls = []
 
     def __call__(self, url, headers=None, limit=None):
@@ -306,7 +326,7 @@ class PublicNetwork:
         assert 'Authorization' not in (headers or {}) or url.startswith(REGISTRY), url
         if self.limited:
             raise self.limited.pop(0)
-        return PUBLIC[url]
+        return self.responses[url]
 
 
 def no_network(url, *args, **kwargs):
@@ -392,13 +412,22 @@ class SavedEvidence(unittest.TestCase):
     def test_tampered_evidence_is_rejected_before_the_verifier_runs(self):
         self.save()
         saved = json.loads(self.file.read_text())
-        other = base64.b64encode(CHILD + b' ').decode()
+        encode = lambda data: base64.b64encode(data).decode()
+        bad_child = json.dumps({'schemaVersion': 2, 'config': {'digest': 'sha256:short'}}).encode()
         for change, message in (
-            ({'child': other}, 'evidence child digest mismatch'),
+            ({'child': encode(CHILD + b' ')}, 'evidence child digest mismatch'),
             ({'source': 'B' * 40}, 'invalid evidence source'),
             ({'release': 'latest'}, 'invalid evidence release'),
             ({'release': 'v5.108'}, 'invalid stable version'),
-            ({'index': None}, 'invalid evidence manifests'),
+            ({'index': None}, 'invalid evidence index'),
+            ({'index': 'not base64!'}, 'invalid evidence index'),
+            ({'child': 7}, 'invalid evidence child'),
+            ({'index': encode(index_for(bad_child)), 'child': encode(bad_child)}, 'invalid child config digest'),
+            ({'index': encode(index_for(b'not json')), 'child': encode(b'not json')}, 'invalid child config digest'),
+            ({'index': encode(index_for(b'[]')), 'child': encode(b'[]')}, 'invalid child config digest'),
+            ({'attestations': {'attestations': []}}, 'public attestation unavailable'),
+            ({'attestations': {'attestations': [{'bundle': 'x'}]}}, 'public attestation unavailable'),
+            ({'attestations': []}, 'public attestation unavailable'),
             ({'extra': 1}, 'invalid smoke evidence'),
         ):
             with self.subTest(change=change):
@@ -408,6 +437,34 @@ class SavedEvidence(unittest.TestCase):
         self.file.write_text(json.dumps({k: v for k, v in saved.items() if k != 'attestations'}))
         with self.assertRaisesRegex(core.Rejected, '^invalid smoke evidence$'):
             self.run_smoke(LOCAL_IMAGE, '--local-image', '--evidence', str(self.file))
+
+    def test_saving_rejects_a_defective_fixture_before_anything_is_published(self):
+        for body in (b'{"attestations": []}', b'{"attestations": [{"bundle": null}]}', b'{}'):
+            with self.subTest(body=body), \
+                    self.assertRaisesRegex(core.Rejected, '^public attestation unavailable$'):
+                self.save(PublicNetwork(responses={PUBLIC_ATTESTATIONS: body}))
+            self.assertEqual(self.file.read_text(), '')
+
+    def test_bad_evidence_path_fails_before_any_read(self):
+        network = PublicNetwork()
+        with self.assertRaises(FileNotFoundError):
+            self.run_smoke('--save-evidence', str(self.file.parent / 'missing' / 'evidence.json'), network=network)
+        self.assertEqual(network.urls, [])
+
+    def test_a_read_during_verification_is_never_counted_as_a_rejection(self):
+        class StrayRead(Verifier):
+            # A verifier path that reads the network for a negative case only.
+            def __call__(self, args, **kwargs):
+                if args[args.index('--source-digest') + 1] != SOURCE:
+                    core.public_bytes('https://api.github.com/stray')
+                return super().__call__(args, **kwargs)
+        self.save()
+        # runpy loads its own copy of the script, so match the class by name.
+        with self.assertRaisesRegex(RuntimeError, '^the verification step makes no network reads: '
+                                    'https://api.github.com/stray$') as caught:
+            self.run_smoke(LOCAL_IMAGE, '--local-image', '--evidence', str(self.file), verifier=StrayRead())
+        self.assertEqual(type(caught.exception).__name__, 'UnexpectedRead')
+        self.assertNotIsInstance(caught.exception, core.Rejected)
 
     def test_saving_takes_no_image_and_verifying_needs_one(self):
         for argv in (('--save-evidence', str(self.file), LOCAL_IMAGE),
