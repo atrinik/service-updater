@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Writable} from 'node:stream';
 import test from 'node:test';
-import semanticRelease from 'semantic-release';
+import semanticRelease from './semantic.mjs';
 
 test('semantic-release owns initial version and tags only after draft preparation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'service-updater-semantic-'));

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Atrinik contributors. MIT licensed.
 import {appendFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
-import semanticRelease from 'semantic-release';
+import semanticRelease from './semantic.mjs';
 
 const pending = JSON.parse(execFileSync('python3', ['.github/release/state.py', 'pending'], {encoding: 'utf8'}));
 let version = pending.version;
