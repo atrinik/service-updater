@@ -2,8 +2,10 @@
 """Anonymous real OCI attestation verification; never starts a game container.
 
 The public reads stay anonymous by design, so they share the runner address's
-unauthenticated GitHub API rate limit. Only rate-limit responses are retried,
-within a bounded total wait. Other HTTP errors and every rejection fail at once.
+unauthenticated GitHub API rate limit. GitHub-hosted runners share addresses, so
+a run often starts with that hourly limit already spent by someone else. Only
+rate-limit responses are retried, within a bounded total wait that outlasts one
+full reset. Other HTTP errors and every rejection fail at once.
 """
 import argparse
 import importlib.util
@@ -15,7 +17,11 @@ import time
 import urllib.error
 from unittest.mock import patch
 
-RATE_LIMIT_BUDGET = 300  # total seconds this smoke may wait for rate limits
+# Total seconds this smoke may wait for rate limits: one full hourly anonymous
+# window (a reset asks for at most 3601s) plus room for short waits after it.
+# The container job in check.yml and the release job in release.yml set their
+# timeouts from this budget; tests/test_smoke_public.py checks they still fit.
+RATE_LIMIT_BUDGET = 3900
 RATE_LIMIT_RETRIES = 3  # per request
 DEFAULT_RATE_LIMIT_WAIT = 60  # GitHub's advice when a limit names no usable time
 
