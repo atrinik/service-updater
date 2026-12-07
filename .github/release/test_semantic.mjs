@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {pathToFileURL} from 'node:url';
 import {Writable} from 'node:stream';
 import test from 'node:test';
 import semanticRelease from './semantic.mjs';
@@ -45,11 +45,15 @@ test('semantic-release owns initial version and tags only after draft preparatio
         return {name: 'Fixture release'};
       }
     `);
-    const options = {ci: false, branches: ['main'], repositoryUrl: remote, tagFormat: 'v${version}',
-      plugins: [[fileURLToPath(import.meta.resolve('@semantic-release/commit-analyzer')), {preset: 'conventionalcommits'}], plugin]};
+    // The configured plugins, loaded by name as in a release, with a fixture for the local publisher.
+    const configured = JSON.parse(readFileSync(new URL('../../.releaserc.json', import.meta.url), 'utf8')).plugins;
+    assert.equal(configured.at(-1), './.github/release/plugin.mjs');
+    const options = {ci: false, branches: ['main'], repositoryUrl: pathToFileURL(remote).href, tagFormat: 'v${version}',
+      plugins: [...configured.slice(0, -1), plugin]};
     const environment = {cwd, env, stdout: sink, stderr: sink};
     const plan = await semanticRelease({...options, dryRun: true}, environment);
     assert.equal(plan.nextRelease.version, '1.0.0');
+    assert.match(plan.nextRelease.notes, /### Features\n\n\* introduce service updater/);
     assert.equal(git('tag', '--list'), '');
     assert.equal(existsSync(join(cwd, 'prepared')), false);
     const release = await semanticRelease(options, environment);
