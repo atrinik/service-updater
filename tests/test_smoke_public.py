@@ -62,9 +62,32 @@ class RateLimitRetry(unittest.TestCase):
         redirect.__enter__()
         self.addCleanup(redirect.__exit__, None, None, None)
 
-    def wrap(self, fetch, **kwargs):
+    def wrap(self, fetch, budget=300, **kwargs):
+        # The budget logic is tested with a small budget; the default has its own tests.
         self.sleeps = []
-        return smoke.retry_rate_limits(fetch, sleep=self.sleeps.append, clock=lambda: NOW, **kwargs)
+        return smoke.retry_rate_limits(fetch, budget=budget, sleep=self.sleeps.append,
+                                       clock=lambda: NOW, **kwargs)
+
+    def wrap_default(self, fetch):
+        self.sleeps = []
+        return smoke.retry_rate_limits(fetch, sleep=self.sleeps.append, clock=lambda: NOW)
+
+    def test_default_budget_outlasts_a_full_hourly_reset(self):
+        # Shared runner addresses often start a run with the hourly limit spent.
+        fetch = Fetch(exhausted(NOW + 3600), b'first', http_error(429, {'Retry-After': '60'}),
+                      b'second')
+        wrapped = self.wrap_default(fetch)
+        self.assertEqual((wrapped(URL), wrapped(URL)), (b'first', b'second'))
+        self.assertEqual(self.sleeps, [3601, 60])
+
+    def test_default_budget_still_bounds_the_total_wait(self):
+        fetch = Fetch(exhausted(NOW + 3600), b'first', exhausted(NOW + 3600), b'second')
+        wrapped = self.wrap_default(fetch)
+        self.assertEqual(wrapped(URL), b'first')
+        with self.assertRaisesRegex(smoke.RateLimited,
+                                    r'asks for 3601s, more than the 299s left of the 3900s retry budget$'):
+            wrapped(URL)
+        self.assertEqual(self.sleeps, [3601])
 
     def test_rate_limited_403_waits_for_reset_then_succeeds(self):
         error = exhausted(NOW + 30)

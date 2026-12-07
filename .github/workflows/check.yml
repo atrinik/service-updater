@@ -44,7 +44,10 @@ jobs:
   container:
     name: Public provenance smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The anonymous reads may wait out one full hourly rate-limit reset
+    # (RATE_LIMIT_BUDGET in scripts/smoke_public.py, 65 minutes) on top of the
+    # usual build and verification time.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

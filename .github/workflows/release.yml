@@ -17,7 +17,10 @@ jobs:
     name: Semantic release
     if: github.repository == 'atrinik/service-updater' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # Up to 90 minutes waiting for Updater validation, whose smoke may wait out
+    # a rate-limit reset, then this job's own smoke may wait out another one
+    # (65 minutes, RATE_LIMIT_BUDGET in scripts/smoke_public.py).
+    timeout-minutes: 180
     permissions:
       checks: read
       contents: write
@@ -42,7 +45,8 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "${RELEASE_SHA}"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${RELEASE_SHA}"
-          for attempt in {1..30}; do
+          # 270 polls of 20s cover the 80-minute public provenance smoke timeout.
+          for attempt in {1..270}; do
             state=$(gh api "repos/${RELEASE_REPOSITORY}/commits/${RELEASE_SHA}/check-runs?per_page=100" \
               --jq '[.check_runs[] | select(.name == "Updater validation" and .app.id == 15368)] | sort_by(.id) | .[-1] |
                 if . == null or .status != "completed" then "pending"
@@ -51,7 +55,7 @@ jobs:
             case "${state}" in
               success) break ;;
               failure) echo 'Updater validation failed' >&2; exit 1 ;;
-              pending) test "${attempt}" -lt 30 || exit 1; sleep 20 ;;
+              pending) test "${attempt}" -lt 270 || exit 1; sleep 20 ;;
               *) exit 1 ;;
             esac
           done
