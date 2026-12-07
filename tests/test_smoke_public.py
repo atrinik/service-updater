@@ -202,6 +202,7 @@ class WorkflowTimeouts(unittest.TestCase):
 
     def test_timeouts_cover_the_rate_limit_budget(self):
         smoke_job = self.job_timeout('check.yml', 'container')
+        gate_job = self.job_timeout('check.yml', 'validation')  # runs after the smoke
         release_job = self.job_timeout('release.yml', 'release')
         release = self.read('release.yml')
         polls = re.findall(r'for attempt in \{1\.\.([0-9]+)\}; do', release)
@@ -212,7 +213,7 @@ class WorkflowTimeouts(unittest.TestCase):
         budget = smoke.RATE_LIMIT_BUDGET
         # Margins: smoke build and verification; job queueing; release build and publication.
         self.assertGreaterEqual(smoke_job, budget + 10 * 60)
-        self.assertGreaterEqual(validation_wait, smoke_job + 5 * 60)
+        self.assertGreaterEqual(validation_wait, smoke_job + gate_job + 5 * 60)
         self.assertGreaterEqual(release_job, validation_wait + budget + 15 * 60)
 
 

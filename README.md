@@ -92,11 +92,12 @@ share addresses, so a run often finds that limit already spent. The smoke
 retries only a 403 or 429 that carries `Retry-After` or
 `X-RateLimit-Remaining: 0`, waiting as asked, at most three retries per read
 and 65 minutes in total, enough to wait out one full hourly reset. An unlucky
-run is usually slow rather than red; it still fails if other users of the
-address spend the fresh limit again before its reads. A longer wait fails at
-once with a `rate limited:` message; other HTTP errors fail as before. The
-smoke job's timeout and the release workflow's wait for `Updater validation`
-allow for this, and a unit test keeps them in step with the budget.
+run is usually slow rather than red; it can still fail if other users of the
+address spend the fresh limit again before its reads. A wait longer than the
+remaining budget fails at once with a `rate limited:` message; other HTTP
+errors fail as before. The smoke job's timeout and the release workflow's wait
+for `Updater validation` allow for this, and a unit test keeps them in step
+with the budget.
 It does not start a game server. Live Classic activation requires an accepted
 published release supporting the countdown/save interface and actual private-map
 acceptance.
