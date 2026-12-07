@@ -82,8 +82,10 @@ python3 -m unittest discover -s tests -v
 python3 scripts/package.py 0.0.0
 ```
 
-CI packages the updater image and runs
-`python3 scripts/smoke_public.py IMAGE_ID --local-image`. This verifies a real
+CI packages the updater image and runs `scripts/smoke_public.py` in two steps:
+`--save-evidence FILE` makes the public reads and saves them, then
+`IMAGE_ID --local-image --evidence FILE` verifies them without any network read.
+`IMAGE_ID --local-image` alone does both. This verifies a real
 published Classic OCI index and rejects changed bytes, a wrong source commit,
 and a wrong signer workflow without login or network inside the verifier.
 Its GitHub API reads are anonymous by design, so they share the runner
@@ -97,7 +99,8 @@ address spend the fresh limit again before its reads. A wait longer than the
 remaining budget fails at once with a `rate limited:` message; other HTTP
 errors fail as before. The smoke job's timeout and the release workflow's wait
 for `Updater validation` allow for this, and a unit test keeps them in step
-with the budget.
+with the budget. The release job makes its reads before it pushes the version
+image, so its wait can't leave a pushed image behind if main advances meanwhile.
 It does not start a game server. Live Classic activation requires an accepted
 published release supporting the countdown/save interface and actual private-map
 acceptance.

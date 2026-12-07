@@ -6,8 +6,16 @@ unauthenticated GitHub API rate limit. GitHub-hosted runners share addresses, so
 a run often starts with that hourly limit already spent by someone else. Only
 rate-limit responses are retried, within a bounded total wait that outlasts one
 full reset. Other HTTP errors and every rejection fail at once.
+
+The reads and the verification can run as separate steps: --save-evidence
+makes every public read and saves the responses, and --evidence verifies saved
+responses without any network read. The release workflow saves the evidence
+before it pushes the version image, so any rate-limit wait happens before
+anything is published and the smoke of the pushed image cannot stall on one.
 """
 import argparse
+import base64
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -79,28 +87,20 @@ def retry_rate_limits(fetch, budget=RATE_LIMIT_BUDGET, retries=RATE_LIMIT_RETRIE
     return fetch_with_retry
 
 
-def main():
+EVIDENCE_FIELDS = {'release', 'source', 'index', 'child', 'attestations'}
+
+
+def load_adapter():
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root))
     spec = importlib.util.spec_from_file_location('updater', root / 'adapters/classic.py')
     d = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(d)
-    parser = argparse.ArgumentParser()
-    parser.add_argument('image')
-    parser.add_argument('--local-image', action='store_true')
-    args = parser.parse_args()
-    if args.local_image:
-        if not re.fullmatch('sha256:' + d.HEX, args.image):
-            raise SystemExit('local smoke image must be an immutable local image ID')
-        # The production argument builder still validates a published immutable pin;
-        # substitute only that exact image argument in this explicit CI harness.
-        d.VERIFIER_IMAGE = 'ghcr.io/atrinik/service-updater@sha256:' + '0' * 64
-        original = d.verifier_args
-        def local_args(*a, **kw):
-            return [args.image if item == d.VERIFIER_IMAGE else item for item in original(*a, **kw)]
-        d.verifier_args = local_args
-    else:
-        d.VERIFIER_IMAGE = args.image
+    return d
+
+
+def fetch_evidence(d):
+    """Make every public read the verification needs, anonymously, and return the responses."""
     # Every GitHub API and GHCR read below goes through core.public_bytes.
     d.core.public_bytes = retry_rate_limits(d.core.public_bytes)
     release = d.api('/releases/latest')
@@ -113,17 +113,38 @@ def main():
         commit = d.api('/git/tags/' + commit['sha'])['object']
     d.need(commit['type'] == 'commit', 'tag nesting too deep')
     digest, raw = d.manifest(tag[1:])
+    _, child_raw = d.manifest(d.amd64_child(raw))
+    bundles = d.api('/attestations/' + digest + '?per_page=30')
+    return {'release': tag, 'source': commit['sha'],
+            'index': base64.b64encode(raw).decode('ascii'),
+            'child': base64.b64encode(child_raw).decode('ascii'),
+            'attestations': bundles}
+
+
+def verify_evidence(d, evidence):
+    """Verify fetched evidence with the verifier image; makes no network read."""
+    def no_network(url, *args, **kwargs):
+        raise d.Rejected('the verification step makes no network reads: ' + url)
+    d.core.public_bytes = no_network
+    d.need(type(evidence) is dict and set(evidence) == EVIDENCE_FIELDS, 'invalid smoke evidence')
+    tag, source = evidence['release'], evidence['source']
+    d.need(isinstance(tag, str) and tag.startswith('v'), 'invalid evidence release')
+    d.version(tag)
+    d.need(isinstance(source, str) and re.fullmatch('[0-9a-f]{40}', source), 'invalid evidence source')
+    d.need(isinstance(evidence['index'], str) and isinstance(evidence['child'], str), 'invalid evidence manifests')
+    raw = base64.b64decode(evidence['index'], validate=True)
+    child_raw = base64.b64decode(evidence['child'], validate=True)
+    digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
     child_digest = d.amd64_child(raw)
-    _, child_raw = d.manifest(child_digest)
+    d.need(child_digest == 'sha256:' + hashlib.sha256(child_raw).hexdigest(), 'evidence child digest mismatch')
     config_digest = json.loads(child_raw).get('config', {}).get('digest')
     d.need(isinstance(config_digest, str) and re.fullmatch('sha256:' + d.HEX, config_digest), 'invalid child config digest')
-    bundles = d.api('/attestations/' + digest + '?per_page=30')
-    with patch.object(d, 'api', return_value=bundles):
-        d.verify_index(raw, commit['sha'])
+    with patch.object(d, 'api', return_value=evidence['attestations']):
+        d.verify_index(raw, source)
         for name, artifact, revision, workflow in (
-            ('changed artifact', raw + b' ', commit['sha'], d.SIGNER_WORKFLOW),
+            ('changed artifact', raw + b' ', source, d.SIGNER_WORKFLOW),
             ('wrong source', raw, '0' * 40, d.SIGNER_WORKFLOW),
-            ('wrong workflow', raw, commit['sha'], d.REPO + '/.github/workflows/not-the-publisher.yml'),
+            ('wrong workflow', raw, source, d.REPO + '/.github/workflows/not-the-publisher.yml'),
         ):
             try:
                 d.verify_index(artifact, revision, workflow)
@@ -131,7 +152,50 @@ def main():
                 print(name + ': rejected')
             else:
                 raise SystemExit(name + ': unexpectedly accepted')
-    print(json.dumps({'release': tag, 'index': digest, 'child': child_digest, 'config': config_digest, 'source': commit['sha'], 'anonymous_offline_verification': 'passed'}))
+    print(json.dumps({'release': tag, 'index': digest, 'child': child_digest, 'config': config_digest, 'source': source, 'anonymous_offline_verification': 'passed'}))
+
+
+def use_verifier_image(d, image, local_image):
+    if local_image:
+        if not re.fullmatch('sha256:' + d.HEX, image):
+            raise SystemExit('local smoke image must be an immutable local image ID')
+        # The production argument builder still validates a published immutable pin;
+        # substitute only that exact image argument in this explicit CI harness.
+        d.VERIFIER_IMAGE = 'ghcr.io/atrinik/service-updater@sha256:' + '0' * 64
+        original = d.verifier_args
+        def local_args(*a, **kw):
+            return [image if item == d.VERIFIER_IMAGE else item for item in original(*a, **kw)]
+        d.verifier_args = local_args
+    else:
+        d.VERIFIER_IMAGE = image
+
+
+def main():
+    d = load_adapter()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('image', nargs='?')
+    parser.add_argument('--local-image', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--save-evidence', metavar='FILE', type=Path,
+                      help='only make the anonymous public reads and save them to FILE')
+    mode.add_argument('--evidence', metavar='FILE', type=Path,
+                      help='verify the reads saved in FILE, without any network read')
+    args = parser.parse_args()
+    if args.save_evidence is not None:
+        if args.image is not None or args.local_image:
+            parser.error('--save-evidence makes the public reads only and takes no image')
+        evidence = fetch_evidence(d)
+        args.save_evidence.write_text(json.dumps(evidence), encoding='utf-8')
+        print(json.dumps({'release': evidence['release'], 'source': evidence['source'], 'evidence': 'saved'}))
+        return
+    if args.image is None:
+        parser.error('an image is required unless --save-evidence is given')
+    use_verifier_image(d, args.image, args.local_image)
+    if args.evidence is not None:
+        evidence = json.loads(args.evidence.read_text(encoding='utf-8'))
+    else:
+        evidence = fetch_evidence(d)
+    verify_evidence(d, evidence)
 
 
 if __name__ == '__main__':

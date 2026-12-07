@@ -33,11 +33,15 @@ There is no npm publication, release commit, or automated issue/PR comment.
 The publication order is:
 
 1. Plan the version and reject any incompatible pending release transaction.
-2. Package deterministic source bytes. Reuse a versioned image only after its
+2. Read the public Classic fixtures for step 3 anonymously. These reads may
+   wait out a rate-limit reset, so they come before anything is published, and
+   the source must still be current main after them. Package deterministic
+   source bytes. Reuse a versioned image only after its
    original GitHub attestation proves the repository, release workflow, exact
    source SHA and hosted-runner identity; otherwise build the absent image.
 3. Attest the new image index, run credential-free verifier checks against
-   public Classic fixtures, attest the archive, and verify both attestations.
+   the saved public Classic fixtures without network reads, attest the
+   archive, and verify both attestations.
 4. Retain the manifest and source archive as a 30-day Actions candidate artifact.
 5. In semantic-release's `prepare` hook, create a draft tied to the exact source
    commit, upload missing assets, and compare the exact asset set, byte sizes

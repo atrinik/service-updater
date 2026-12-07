@@ -63,10 +63,14 @@ jobs:
           platforms: linux/amd64
           push: false
           tags: service-updater-ci:fixture
+      # The same two steps as the release job, which reads before it publishes.
+      - name: Read the public Classic fixtures anonymously
+        run: python3 scripts/smoke_public.py --save-evidence "${RUNNER_TEMP}/public-smoke-evidence.json"
       - name: Verify public provenance and reject negative cases without credentials
         run: |
           local_image=$(docker image inspect service-updater-ci:fixture --format '{{.Id}}')
-          python3 scripts/smoke_public.py "${local_image}" --local-image
+          python3 scripts/smoke_public.py "${local_image}" --local-image \
+            --evidence "${RUNNER_TEMP}/public-smoke-evidence.json"
   release-contract:
     name: Release engine contract
     runs-on: ubuntu-24.04
