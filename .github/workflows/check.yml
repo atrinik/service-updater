@@ -41,6 +41,7 @@ jobs:
           node --check .github/release/plugin.mjs
           node --check .github/release/plan.mjs
           node --check .github/release/run.mjs
+          node --check .github/release/semantic.mjs
   container:
     name: Public provenance smoke
     runs-on: ubuntu-24.04

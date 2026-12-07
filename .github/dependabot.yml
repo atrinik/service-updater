@@ -48,6 +48,13 @@ updates:
     cooldown:
       default-days: 7
       semver-major-days: 30
+    ignore:
+      # Preset 10 needs conventional-changelog-writer 9, which
+      # @semantic-release/release-notes-generator 14 lacks, so release notes
+      # fail to render. Remove this rule together with the move to
+      # release-notes-generator 15 (beta as of December 2026).
+      - dependency-name: conventional-changelog-conventionalcommits
+        versions: [">=10"]
     assignees:
       - zoeyrose
   - package-ecosystem: docker
