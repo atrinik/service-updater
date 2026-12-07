@@ -3,8 +3,10 @@ import email.message
 import importlib.util
 import io
 from pathlib import Path
+import re
 import runpy
 import sys
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -185,12 +187,43 @@ class RateLimitRetry(unittest.TestCase):
                     self.assertEqual(smoke.rate_limit_wait(http_error(code, headers), NOW), wait)
 
 
+class WorkflowTimeouts(unittest.TestCase):
+    """The workflows' waits live in other files but must cover RATE_LIMIT_BUDGET."""
+    WORKFLOWS = Path(__file__).parents[1] / '.github/workflows'
+
+    def read(self, name):
+        return (self.WORKFLOWS / name).read_text(encoding='utf-8')
+
+    def job_timeout(self, name, job):
+        match = re.search(r'^  ' + job + r':\n(?:(?:    .*)?\n)*?    timeout-minutes: ([0-9]+)\n',
+                          self.read(name), re.M)
+        self.assertIsNotNone(match, f'{name} job {job} has no timeout-minutes')
+        return int(match.group(1)) * 60
+
+    def test_timeouts_cover_the_rate_limit_budget(self):
+        smoke_job = self.job_timeout('check.yml', 'container')
+        release_job = self.job_timeout('release.yml', 'release')
+        release = self.read('release.yml')
+        polls = re.findall(r'for attempt in \{1\.\.([0-9]+)\}; do', release)
+        limit = re.findall(r'test "\$\{attempt\}" -lt ([0-9]+) \|\| exit 1; sleep ([0-9]+) ;;', release)
+        self.assertEqual((len(polls), len(limit)), (1, 1))
+        self.assertEqual(polls[0], limit[0][0])
+        validation_wait = int(polls[0]) * int(limit[0][1])
+        budget = smoke.RATE_LIMIT_BUDGET
+        # Margins: smoke build and verification; job queueing; release build and publication.
+        self.assertGreaterEqual(smoke_job, budget + 10 * 60)
+        self.assertGreaterEqual(validation_wait, smoke_job + 5 * 60)
+        self.assertGreaterEqual(release_job, validation_wait + budget + 15 * 60)
+
+
 class SmokeWiring(unittest.TestCase):
     def test_smoke_reads_fail_as_rate_limited_not_bare_403(self):
         fetch = Fetch(exhausted(4102444800))
         argv = ['smoke_public.py', 'sha256:' + 'a' * 64, '--local-image']
         with patch.object(core, 'public_bytes', fetch), patch.object(sys, 'argv', argv), \
-                patch.object(sys, 'path', list(sys.path)), self.assertRaises(SystemExit) as caught:
+                patch.object(sys, 'path', list(sys.path)), \
+                patch.object(time, 'sleep', side_effect=AssertionError('the smoke slept')), \
+                self.assertRaises(SystemExit) as caught:
             runpy.run_path(str(SCRIPT), run_name='__main__')
         self.assertRegex(str(caught.exception.code), r'^rate limited: https://api\.github\.com/repos/'
                          r'atrinik/classic/releases/latest returned HTTP 403 and asks for ')

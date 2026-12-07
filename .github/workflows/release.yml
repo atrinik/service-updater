@@ -47,11 +47,13 @@ jobs:
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "${RELEASE_SHA}"
           # 270 polls of 20s cover the 80-minute public provenance smoke timeout.
           for attempt in {1..270}; do
+            # A failed read counts as pending, so one transient API error in the
+            # long poll doesn't end the release; the attempt limit still fails closed.
             state=$(gh api "repos/${RELEASE_REPOSITORY}/commits/${RELEASE_SHA}/check-runs?per_page=100" \
               --jq '[.check_runs[] | select(.name == "Updater validation" and .app.id == 15368)] | sort_by(.id) | .[-1] |
                 if . == null or .status != "completed" then "pending"
                 elif .conclusion == "success" then "success"
-                else "failure" end')
+                else "failure" end') || state=pending
             case "${state}" in
               success) break ;;
               failure) echo 'Updater validation failed' >&2; exit 1 ;;

@@ -20,7 +20,7 @@ from unittest.mock import patch
 # Total seconds this smoke may wait for rate limits: one full hourly anonymous
 # window (a reset asks for at most 3601s) plus room for short waits after it.
 # The container job in check.yml and the release job in release.yml set their
-# timeouts from this budget; change them together.
+# timeouts from this budget; tests/test_smoke_public.py checks they still fit.
 RATE_LIMIT_BUDGET = 3900
 RATE_LIMIT_RETRIES = 3  # per request
 DEFAULT_RATE_LIMIT_WAIT = 60  # GitHub's advice when a limit names no usable time
