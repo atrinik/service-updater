@@ -1,5 +1,5 @@
 # Packaging happens in GitHub Actions. Deployment hosts pull this image.
-FROM node:26.14.0@sha256:7cac8c49096be811e6fd4b965ace0998580f863837b09ad882cc236c461ac48a AS verifier
+FROM node:26.15.0@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff AS verifier
 WORKDIR /build
 ADD --checksum=sha256:bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386 https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz /build/gh.tar.gz
 RUN tar -xzf gh.tar.gz && mkdir /out && cp gh_2.102.0_linux_amd64/bin/gh /out/gh && cp gh_2.102.0_linux_amd64/LICENSE /out/GITHUB-CLI-LICENSE
