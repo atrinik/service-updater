@@ -36,12 +36,6 @@ jobs:
           python3 -m unittest discover -s .github/release -p 'test_*.py' -v
       - name: Build the source package fixture
         run: python3 scripts/package.py 0.0.0
-      - name: Check release JavaScript syntax
-        run: |
-          node --check .github/release/plugin.mjs
-          node --check .github/release/plan.mjs
-          node --check .github/release/run.mjs
-          node --check .github/release/semantic.mjs
   container:
     name: Public provenance smoke
     runs-on: ubuntu-24.04
@@ -81,9 +75,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26.15.0'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check release JavaScript syntax
+        run: |
+          node --check .github/release/plugin.mjs
+          node --check .github/release/plan.mjs
+          node --check .github/release/run.mjs
+          node --check .github/release/semantic.mjs
       - run: node .github/release/test_semantic.mjs
   validation:
     name: Updater validation
